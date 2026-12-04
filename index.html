@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Hz Tester</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #111318;
+      color: #f4f6fb;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+    }
+    .card {
+      background: #1b1f29;
+      padding: 2rem;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 420px;
+      text-align: center;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+    }
+    .hz {
+      font-size: 3.5rem;
+      font-weight: 800;
+      margin: 1rem 0 0.25rem;
+      color: #5eead4;
+    }
+    .sub {
+      color: #9aa4b2;
+      margin-bottom: 1.5rem;
+      min-height: 1.4em;
+    }
+    button {
+      background: #5eead4;
+      color: #0b1312;
+      border: none;
+      padding: 0.85rem 1.5rem;
+      font-size: 1rem;
+      font-weight: 700;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    button.stop {
+      background: #f87171;
+      color: #1a0808;
+    }
+    .stats {
+      display: flex;
+      justify-content: space-around;
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid #2b3140;
+      font-size: 0.9rem;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Voice Hz Check</h1>
+    <p class="sub" id="status">Click start and talk normally.</p>
+    <div class="hz" id="liveHz">-- Hz</div>
+    <button id="toggleBtn">Start Recording</button>
+    <div class="stats">
+      <div>Avg: <strong id="avgHz">--</strong></div>
+      <div>Min: <strong id="minHz">--</strong></div>
+      <div>Max: <strong id="maxHz">--</strong></div>
+    </div>
+  </div>
+
+  <script>
+    const toggleBtn = document.getElementById("toggleBtn");
+    const liveHzEl = document.getElementById("liveHz");
+    const statusEl = document.getElementById("status");
+    const avgHzEl = document.getElementById("avgHz");
+    const minHzEl = document.getElementById("minHz");
+    const maxHzEl = document.getElementById("maxHz");
+
+    let audioCtx, analyser, micStream, rafId;
+    let isRunning = false;
+    let samples = [];
+
+    function autoCorrelate(buffer, sampleRate) {
+      let rms = 0;
+      for (let i = 0; i < buffer.length; i++) {
+        rms += buffer[i] * buffer[i];
+      }
+      rms = Math.sqrt(rms / buffer.length);
+      if (rms < 0.015) return -1;
+
+      const minFreq = 65;
+      const maxFreq = 500;
+      const minLag = Math.floor(sampleRate / maxFreq);
+      const maxLag = Math.floor(sampleRate / minFreq);
+
+      let bestLag = -1;
+      let bestCorr = 0;
+
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        let corr = 0;
+        for (let i = 0; i < buffer.length - lag; i++) {
+          corr += buffer[i] * buffer[i + lag];
+        }
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestLag = lag;
+        }
+      }
+
+      if (bestLag === -1) return -1;
+      return sampleRate / bestLag;
+    }
+
+    function updateStats() {
+      if (!samples.length) return;
+      const sum = samples.reduce((a, b) => a + b, 0);
+      const avg = Math.round(sum / samples.length);
+      const min = Math.round(Math.min(...samples));
+      const max = Math.round(Math.max(...samples));
+
+      avgHzEl.textContent = `${avg} Hz`;
+      minHzEl.textContent = `${min} Hz`;
+      maxHzEl.textContent = `${max} Hz`;
+    }
+
+    function loop() {
+      const buffer = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(buffer);
+
+      const pitch = autoCorrelate(buffer, audioCtx.sampleRate);
+      if (pitch > 0) {
+        const rounded = Math.round(pitch);
+        liveHzEl.textContent = `${rounded} Hz`;
+        samples.push(pitch);
+        updateStats();
+      } else {
+        liveHzEl.textContent = "...";
+      }
+
+      rafId = requestAnimationFrame(loop);
+    }
+
+    async function start() {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(micStream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2048;
+        source.connect(analyser);
+
+        samples = [];
+        avgHzEl.textContent = "--";
+        minHzEl.textContent = "--";
+        maxHzEl.textContent = "--";
+
+        isRunning = true;
+        toggleBtn.textContent = "Stop & Lock In";
+        toggleBtn.classList.add("stop");
+        statusEl.textContent = "Listening... say a few sentences.";
+        loop();
+      } catch (err) {
+        statusEl.textContent = "Mic permission blocked or unavailable.";
+      }
+    }
+
+    function stop() {
+      isRunning = false;
+      cancelAnimationFrame(rafId);
+      if (micStream) micStream.getTracks().forEach((t) => t.stop());
+      if (audioCtx) audioCtx.close();
+
+      toggleBtn.textContent = "Start Recording";
+      toggleBtn.classList.remove("stop");
+
+      if (samples.length) {
+        const avg = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+        liveHzEl.textContent = `${avg} Hz`;
+        statusEl.textContent = "Final average pitch locked in.";
+      } else {
+        liveHzEl.textContent = "-- Hz";
+        statusEl.textContent = "No clear voice detected. Try speaking closer to the mic.";
+      }
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      if (!isRunning) start();
+      else stop();
+    });
+  </script>
+</body>
+</html>
